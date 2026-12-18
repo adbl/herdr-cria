@@ -1,0 +1,72 @@
+#!/bin/sh
+# Opens an image in Herdr's cria-file-preview and returns.
+#   image-view <image>        split in beside the calling terminal
+#   image-view --tab <image>  in a tab of its own
+#   image-view --rule         the rule for agents, printed only inside Herdr
+# A preview already showing the image there is shown instead of opening another.
+# Herdr terminals set HC_TERMINAL_ID; outside Herdr there is no preview to open.
+if [ "$1" = --rule ]; then
+  # printf, not a here-document: sh keeps those in a temp file, which a sandbox may not allow.
+  [ -n "$HC_TERMINAL_ID" ] && printf '%s\n' '## Showing images in Herdr' \
+    'To show me an image (png, jpg, jpeg, gif, webp, svg, bmp, tiff, heic), run `image-view <file>` (`--tab`: in its own tab). No output means it opened successfully. Only for images: Markdown goes to `md-view`.'
+  exit 0
+fi
+[ -n "$HC_TERMINAL_ID" ] || { echo "image-view: not running inside Herdr; give the path in chat instead" >&2; exit 2; }
+mode=split; [ "$1" = --tab ] && { mode=tab; shift; }
+[ -n "$1" ] || { echo "usage: image-view [--tab] <image>" >&2; exit 1; }
+# The formats cria-file-preview draws as pictures (its kinds.js); anything else would show as text.
+case $(printf '%s' "${1##*.}" | tr '[:upper:]' '[:lower:]') in
+  png|jpg|jpeg|gif|webp|svg|bmp|tiff|heic) ;;
+  *) echo "image-view: not an image (png, jpg, jpeg, gif, webp, svg, bmp, tiff, heic): $1" >&2; exit 1 ;;
+esac
+# A sandbox can hide files the caller sees: report the reason, not just "missing".
+err=$(cat -- "$1" 2>&1 >/dev/null) || { echo "image-view: cannot read $1: ${err##*: }" >&2; exit 1; }
+home=${HERDR_APP_HOME:-$HOME/.config/herdr-app}
+p=$(realpath "$1")
+tabs=$home/data/image-view-tabs panes=$home/data/image-view-panes
+fail() { echo "image-view: $1" >&2; exit 1; }
+field() { python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+
+if [ "$mode" = tab ]; then
+  tab=
+  for f in "$tabs"/*; do
+    [ -f "$f" ] && [ "$(cat "$f")" = "$p" ] && { tab=${f##*/}; break; }
+  done
+  # A record left by a tab that no longer exists is stale.
+  if [ -n "$tab" ] && ! herdr-app ls 2>/dev/null | grep -q "\"$tab\""; then rm -f "$tabs/$tab"; tab=; fi
+  if [ -n "$tab" ]; then
+    herdr-app do tab.select --id "$tab" >/dev/null || fail "cannot show the tab for $p"
+  else
+    args=$(python3 -c 'import json, os, sys; print(json.dumps({"mod": "cria-file-preview", "name": os.path.basename(sys.argv[1]), "props": {"file": sys.argv[1], "on": None}}))' "$p") || fail "cannot build the tab arguments"
+    made=$(herdr-app do tab.new "$args") || fail "cannot open the preview (is cria-file-preview installed?)"
+    tab=$(printf '%s' "$made" | field tab) && mkdir -p "$tabs" && printf '%s' "$p" > "$tabs/$tab"
+  fi
+  exit 0
+fi
+
+# The calling terminal's tab and pane; a sub-agent has no pane, so its parent's.
+# Unknown (not shown in this window): the focused ones.
+here=$(herdr-app ls 2>/dev/null | python3 -c '
+import json, sys
+def holds(t, want):
+    return t.get("terminal") == want or any(holds(s, want) for s in t.get("sub_agents") or [])
+for space in json.load(sys.stdin)["spaces"]:
+    for tab in space["tabs"]:
+        for t in tab["terminals"]:
+            if t.get("pane") and holds(t, sys.argv[1]):
+                print(tab["id"], t["pane"]); sys.exit()
+' "$HC_TERMINAL_ID")
+[ -n "$here" ] || here=$(herdr-app status 2>/dev/null | python3 -c 'import json, sys; s = json.load(sys.stdin); print(s["tab"], s["focused_pane"])')
+tab=${here% *} pane=${here#* }
+[ -n "$tab" ] && [ -n "$pane" ] || fail "cannot tell which tab to split"
+
+# Each split's image is recorded as <tab>_<pane>; focusing fails once the pane is gone.
+for f in "$panes/${tab}_"*; do
+  [ -f "$f" ] && [ "$(cat "$f")" = "$p" ] || continue
+  herdr-app do pane.focus --pane "${f##*_}" >/dev/null 2>&1 && exit 0
+  rm -f "$f"
+done
+args=$(python3 -c 'import json, sys; print(json.dumps({"direction": "right", "pane": sys.argv[2], "mod": "cria-file-preview", "props": {"file": sys.argv[1], "on": None}}))' "$p" "$pane") || fail "cannot build the split arguments"
+made=$(herdr-app do pane.split "$args") || fail "cannot open the preview (is cria-file-preview installed?)"
+split=$(printf '%s' "$made" | field pane) && mkdir -p "$panes" && printf '%s' "$p" > "$panes/${tab}_$split"
+exit 0

@@ -1,5 +1,7 @@
 # herdr-cria
 
+> adbl's fork: see [FORK.md](FORK.md) for how it differs from upstream and how it is kept in sync.
+
 [Herdr](https://herdr.dev) mods by gsydler. Each one is listed on its own in [herdr.dev/mods](https://herdr.dev/gallery/?type=mods), and you add each one on its own: you get only the mod you asked for.
 
 ## Mods
